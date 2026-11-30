@@ -283,7 +283,13 @@ export async function check_eligibility(profile) {
  * list of valid ids and names. The agent loop passes the error back to the
  * model, which then retries with a real id.
  */
-let knownSchemes; // [{id, name}], loaded once per process
+let knownSchemes; // [{id, name}], cached until a scheme is added or removed
+
+/** Call after a scheme is added/removed, so the agent sees it without a restart. */
+export function invalidateKnownSchemes() {
+  knownSchemes = undefined;
+}
+
 export async function getKnownSchemes() {
   if (!knownSchemes) {
     const col = await schemes();

@@ -21,6 +21,10 @@ export async function chunks() {
   return (await getDb()).collection("chunks");
 }
 
+export async function users() {
+  return (await getDb()).collection("users");
+}
+
 /**
  * Vector search with a pre-filter.
  *

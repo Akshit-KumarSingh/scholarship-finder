@@ -16,9 +16,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import OpenAI from "openai";
 import { config, assertConfig } from "../lib/config.js";
 import { readPdfPages, looksScanned, runExtraction } from "../lib/extract.js";
+import { callExtractionLlm } from "../lib/llm.js";
 import { renderReport, FIELD_KEYS } from "../lib/verification.js";
 
 assertConfig();
@@ -60,16 +60,7 @@ if (looksScanned(pages)) {
   process.exit(1);
 }
 
-const client = new OpenAI({ apiKey: config.llmApiKey, baseURL: config.llmBaseUrl });
-const callLlm = async (prompt) => {
-  const res = await client.chat.completions.create({
-    model: config.llmModel,
-    messages: [{ role: "user", content: prompt }],
-    response_format: { type: "json_object" },
-    temperature: 0,
-  });
-  return res.choices[0].message.content;
-};
+const callLlm = callExtractionLlm;
 
 let review;
 try {
