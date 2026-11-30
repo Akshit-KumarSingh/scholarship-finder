@@ -1,73 +1,66 @@
-import express from "express";
-import cors from "cors";
 import { config, assertConfig } from "./lib/config.js";
-import { runAgent } from "./lib/agent.js";
-import { check_eligibility } from "./lib/tools.js";
-import { schemes } from "./lib/db.js";
-import { ProfileSchema, ChatSchema, describeError } from "./lib/validate.js";
+import { getDb, users, schemes, chunks } from "./lib/db.js";
+import { makeUserStore } from "./lib/users.js";
+import { makeUploadStore } from "./lib/uploads.js";
+import { makePdfStorage } from "./lib/pdfStorage.js";
+import { makeExtractionQueue } from "./lib/extractionJobs.js";
+import { makeIngestionQueue } from "./lib/ingestionJobs.js";
+import { callExtractionLlm } from "./lib/llm.js";
+import { embed } from "./lib/embed.js";
+import { invalidateKnownSchemes } from "./lib/tools.js";
+import { createApp } from "./app.js";
 
 assertConfig();
 
-const app = express();
-app.use(cors());
-app.use(express.json({ limit: "10mb" }));
+const db = await getDb();
+const userStore = makeUserStore(users);
+const uploadStore = makeUploadStore(async () => db.collection("scheme_uploads"));
+const pdfStorage = makePdfStorage(getDb);
 
-app.get("/api/health", (_req, res) =>
-  res.json({
-    ok: true,
-    vectorBackend: config.vectorBackend,
-    embedProvider: config.embedProvider,
-    model: config.llmModel,
-  })
-);
+// Indexes. Safe to run on every start.
+await userStore.ensureIndexes();
+await uploadStore.ensureIndexes();
+await (await chunks()).createIndex({ scheme_id: 1 });
+try {
+  // Two schemes with the same id would confuse eligibility and the agent.
+  await (await schemes()).createIndex({ id: 1 }, { unique: true });
+} catch (e) {
+  console.warn(`Warning: couldn't make schemes.id unique (are there duplicate ids?): ${e.message}`);
+}
 
-app.get("/api/schemes", async (_req, res, next) => {
-  try {
-    const col = await schemes();
-    const rows = await col
-      .find({}, { projection: { _id: 0, sections: 0 } })
-      .sort({ deadline: 1 })
-      .toArray();
-    res.json(rows);
-  } catch (e) {
-    next(e);
-  }
+const stuck = await uploadStore.failInterruptedJobs();
+if (stuck) console.log(`Marked ${stuck} interrupted job(s) as failed (they can be retried).`);
+
+const extractionQueue = makeExtractionQueue({
+  uploadStore,
+  pdfStorage,
+  callLlm: callExtractionLlm,
+  model: config.llmModel,
 });
 
-// Direct filter, no LLM. Used by the profile form, and for debugging:
-// if this is wrong, the agent has no chance.
-app.post("/api/eligibility", async (req, res, next) => {
-  const parsed = ProfileSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: describeError(parsed.error) });
-  }
-  try {
-    res.json(await check_eligibility(parsed.data));
-  } catch (e) {
-    next(e);
-  }
+const ingestionQueue = makeIngestionQueue({
+  uploadStore,
+  schemesCol: schemes,
+  chunksCol: chunks,
+  embed,
+  provider: config.embedProvider,
+  onChange: invalidateKnownSchemes, // the chatbot sees new schemes without a restart
 });
 
-// `profile` is optional: the form sends it once the student has checked
-// eligibility, so the agent works from what they actually entered.
-app.post("/api/chat", async (req, res, next) => {
-  const parsed = ChatSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: describeError(parsed.error) });
-  }
-  try {
-    const { message, history, profile } = parsed.data;
-    res.json(await runAgent(message, history, profile ?? null));
-  } catch (e) {
-    next(e);
-  }
-});
-
-app.use((err, _req, res, _next) => {
-  console.error(err);
-  res.status(500).json({ error: err.message });
+const app = createApp({
+  userStore,
+  admin: {
+    uploadStore,
+    pdfStorage,
+    extractionQueue,
+    ingestionQueue,
+    // An upload may not reuse the id of a scheme that's already live.
+    liveSchemeExists: async (id) => Boolean(await (await schemes()).findOne({ id }, { projection: { _id: 1 } })),
+    liveCollections: async () => ({ schemesCol: await schemes(), chunksCol: await chunks() }),
+    onLiveChange: invalidateKnownSchemes,
+  },
 });
 
 app.listen(config.port, () =>
-  console.log(`Server on http://localhost:${config.port}  (vector: ${config.vectorBackend}, embed: ${config.embedProvider})`)
+  console.log(`Server on http://localhost:${config.port}  (vector: ${config.vectorBackend}, embed: ${config.embedProvider})`),
 );

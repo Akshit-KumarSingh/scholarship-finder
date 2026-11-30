@@ -6,7 +6,10 @@ import { ProfileSchema, describeError } from "./validate.js";
 // Created on first use, so tests can import this file without an API key.
 let client;
 const llm = () =>
-  (client ??= new OpenAI({ apiKey: config.llmApiKey, baseURL: config.llmBaseUrl }));
+  (client ??= new OpenAI({
+    apiKey: config.llmApiKey,
+    baseURL: config.llmBaseUrl,
+  }));
 
 const PROMPT_TEMPLATE = `You help Indian students find government scholarships they qualify for.
 
@@ -79,7 +82,9 @@ export function prepareEligibilityArgs(args, statedText, formProfile) {
 }
 
 export async function runAgent(userMessage, history = [], formProfile = null) {
-  const messages = [{ role: "system", content: buildSystemPrompt(await getKnownSchemes()) }];
+  const messages = [
+    { role: "system", content: buildSystemPrompt(await getKnownSchemes()) },
+  ];
   if (formProfile) {
     messages.push({
       role: "system",
@@ -91,7 +96,10 @@ export async function runAgent(userMessage, history = [], formProfile = null) {
   messages.push(...history, { role: "user", content: userMessage });
 
   // Everything the student has said, used to spot invented fields.
-  const statedText = [...history.filter((m) => m.role === "user"), { content: userMessage }]
+  const statedText = [
+    ...history.filter((m) => m.role === "user"),
+    { content: userMessage },
+  ]
     .map((m) => m.content)
     .join("\n");
 
@@ -120,13 +128,21 @@ export async function runAgent(userMessage, history = [], formProfile = null) {
       try {
         args = JSON.parse(call.function.arguments || "{}");
         if (call.function.name === "check_eligibility") {
-          ({ args, dropped } = prepareEligibilityArgs(args, statedText, formProfile));
+          ({ args, dropped } = prepareEligibilityArgs(
+            args,
+            statedText,
+            formProfile,
+          ));
           const parsed = ProfileSchema.safeParse(args);
           if (!parsed.success) throw new Error(describeError(parsed.error));
           args = parsed.data;
         }
-        console.log("[tool]", call.function.name, JSON.stringify(args),
-          dropped.length ? `(dropped unstated: ${dropped.join(", ")})` : "");
+        console.log(
+          "[tool]",
+          call.function.name,
+          JSON.stringify(args),
+          dropped.length ? `(dropped unstated: ${dropped.join(", ")})` : "",
+        );
         const impl = toolImpls[call.function.name];
         if (!impl) throw new Error(`Unknown tool ${call.function.name}`);
         result = await impl(args);
